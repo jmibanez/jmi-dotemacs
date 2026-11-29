@@ -115,6 +115,55 @@
   ;; Point to .gnus.el in this directory
   (setopt gnus-init-file (concat jmi/my-emacs-init-path ".gnus.el"))
 
+  (defun jmi/article-real-group (article)
+    "Return the underlying group for ARTICLE in the current summary buffer.
+For nnselect groups, looks up the real source group; otherwise returns
+the current newsgroup."
+    (if (eq (car (gnus-find-method-for-group gnus-newsgroup-name)) 'nnselect)
+        (nnselect-article-group article)
+      gnus-newsgroup-name))
+
+  (defun jmi/spam-target-for-group (group)
+    "Return the Spam group name appropriate for GROUP.
+Signals a user error for archive groups or anything unrecognized."
+    (let* ((method  (gnus-find-method-for-group group))
+           (backend (car method))
+           (server  (cadr method)))
+      (cond
+       ((eq backend 'nnml)
+        (user-error "Refusing to mark archive as spam"))
+       ((equal server "jmibanez.com")
+        (gnus-group-prefixed-name "Spam" method))
+       ((equal server "gmail")
+        (gnus-group-prefixed-name "[Gmail].Spam" method))
+       (t (user-error "No spam group configured for %s" group)))))
+
+  (defun jmi/move-article-to-spam (&optional n)
+    "Move articles to the appropriate Spam group based on each article's
+real underlying group's backend.  Works in regular groups and in
+nnselect groups (e.g. inbox.all) where articles span backends.
+Honors process marks; numeric prefix N moves N articles forward."
+    (interactive "P" gnus-summary-mode)
+    (let ((articles (gnus-summary-work-articles n))
+          (buckets  (make-hash-table :test 'equal)))
+      ;; Snapshot done; clear the buffer-local process-mark list so
+      ;; per-bucket let-binding of `gnus-newsgroup-processable' is
+      ;; the only source of truth during the moves.
+      (gnus-summary-unmark-all-processable)
+      ;; Pass 1: validate + bucket.  Any unsupported group aborts
+      ;; before a move.
+      (dolist (art articles)
+        (let* ((real   (jmi/article-real-group art))
+               (target (jmi/spam-target-for-group real)))
+          (push art (gethash target buckets))))
+      ;; Pass 2: move each bucket in one call by let-binding the
+      ;; process marks.
+      (maphash
+       (lambda (target arts)
+         (let ((gnus-newsgroup-processable (nreverse arts)))
+           (gnus-summary-move-article nil target)))
+       buckets)))
+
   (defun jmi/gnus-mail-search-in (query &rest groups-or-servers)
     "Search QUERY ephemerally across GROUPS-OR-SERVERS.
 Each element is either a full Gnus group name containing \"+\"

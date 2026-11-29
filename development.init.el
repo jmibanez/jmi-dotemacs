@@ -299,6 +299,13 @@ languages are delegated to ORIG-FN unchanged."
 (setq jmi/java-format-settings-file
       (expand-file-name "intellijCompatFormatter.xml" (expand-file-name "conf" jmi/my-emacs-init-path)))
 
+(defun jmi/python-venv-python ()
+  (let* ((root (locate-dominating-file default-directory ".venv"))
+         (py   (and root (expand-file-name ".venv/bin/python" root))))
+    (if (and py (file-executable-p py))
+        py
+      "python")))
+
 (use-package eglot
   :defer t
 
@@ -358,6 +365,14 @@ languages are delegated to ORIG-FN unchanged."
         :format (:enabled t :settings (:url ,(concat "file://" jmi/java-format-settings-file)
                                             :profile "IntelliJStyle"))))
       :extendedClientCapabilities (:classFileContentsSupport t)))
+
+  (defun jmi/eglot-workspace-config (server)
+    (when-let ((py (jmi/python-venv-python)))
+      `(:python (:pythonPath ,py)
+        :pylsp  (:plugins (:jedi (:environment ,py)))
+        :pyls   (:plugins (:jedi (:environment ,py))))))
+
+  (setq-default eglot-workspace-configuration #'jmi/eglot-workspace-config)
 
   (defun jmi/eglot-jdtls-args (interactive-p project)
     (append '("jdtls")
@@ -679,6 +694,50 @@ EVENT is the payload from `session-title-changed'."
 (use-package dape
   :config
   (setopt dape-buffer-window-arrangement 'right)
+
+  (defun jmi/python-uv-project-p ()
+    (locate-dominating-file default-directory "uv.lock"))
+
+  (defun jmi/python-debug-command ()
+    (if (jmi/python-uv-project-p)
+        "uv"
+      (jmi/python-venv-python)))
+
+  (defun jmi/python-debug-command-args ()
+    (if (jmi/python-uv-project-p)
+        '("run" "--with" "debugpy" "python3" "-m" "debugpy.adapter")
+      '("-m" "debugpy.adapter")))
+
+  (add-to-list 'dape-configs
+               `(debugpy-pytest
+                 modes (python-ts-mode python-mode)
+                 command "uv"
+                 command-args ("run" "--with" "debugpy" "python3" "-m" "debugpy.adapter")
+                 :request "launch"
+                 :type "python"
+                 :python jmi/python-venv-python
+                 :cwd dape-cwd
+                 :module "pytest"
+                 :args []
+                 :justMyCode nil
+                 :console "integratedTerminal"
+                 :showReturnValue t
+                 :stopOnEntry nil))
+  (add-to-list 'dape-configs
+               `(debugpy
+                 modes (python-ts-mode python-mode)
+                 command "uv"
+                 command-args ("run" "--with" "debugpy" "python3" "-m" "debugpy.adapter")
+                 :request "launch"
+                 :type "python"
+                 :python jmi/python-venv-python
+                 :cwd dape-cwd
+                 :program dape-buffer-default
+                 :args []
+                 :justMyCode nil
+                 :console "integratedTerminal"
+                 :showReturnValue t
+                 :stopOnEntry nil))
 
   :after eglot)
 

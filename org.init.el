@@ -413,6 +413,22 @@ nil if the current buffer contains only completed tasks."
 
   :after (org))
 
+(use-package jmi-org-roam-sync
+  :ensure nil
+  :init
+  (advice-add 'org-roam-node-find :before #'jmi/org-roam-sync-maybe-pull)
+
+  :config
+  (setopt jmi/org-roam-sync-directory   "~/Documents/org-roam"
+          jmi/org-roam-sync-remote-url  "git@github.com:jmibanez/jmi-orgroam-notes.git")
+
+  :hook ((after-save         . jmi/org-roam-sync-after-save)
+         (org-roam-find-file . jmi/org-roam-sync-maybe-pull))
+
+  :bind ((:map jmi/my-jump-keys-map
+               ("r s"   . jmi/org-roam-sync-now)
+               ("r S"   . jmi/org-roam-sync-status))))
+
 (use-package ob-eshell
   :defer t
   :ensure nil

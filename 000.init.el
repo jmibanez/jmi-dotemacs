@@ -65,19 +65,6 @@
 (setq user-full-name "Jan Michael Ibañez")
 (setq user-mail-address "jm@jmibanez.com")
 
-;; exec-path/PATH fixups
-;; Remove pyenv/rbenv/nodenv shims, re-add them to the head of the list
-(setq exec-path (cl-remove-if (lambda (path-elem)
-				(string-match "/shims" path-elem))
-                              exec-path))
-
-;; Ensure /usr/local/bin is also in our exec-path
-(unless (member "/usr/local/bin" exec-path)
-  (push "/usr/local/bin" exec-path))
-
-;; Apply modifications on exec-path to our PATH
-(setenv "PATH" (mapconcat 'identity exec-path ":"))
-
 ;; Suppress default initial buffer
 (setq initial-buffer-choice t)
 

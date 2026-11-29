@@ -385,6 +385,9 @@ languages are delegated to ORIG-FN unchanged."
 
   :ensure-system-package (jdtls pyright solargraph gopls)
 
+  :bind ((:map eglot-mode-map
+               ("C-c C-c"   .   eglot-code-actions)))
+
   :hook
   ((java-ts-mode     . jmi/eglot-ensure-if-not-decompiled)
    (python-ts-mode   . eglot-ensure)

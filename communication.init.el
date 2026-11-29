@@ -115,6 +115,12 @@
   ;; Point to .gnus.el in this directory
   (setopt gnus-init-file (concat jmi/my-emacs-init-path ".gnus.el"))
 
+  (defun jmi/gnus-email-list-to-regex (my-addresses)
+    "Convert a list of addresses to a regex string matching those addresses"
+    (mapconcat (lambda (addr)
+                 (concat "\\(" addr "\\)"))
+               my-addresses "\\|"))
+
   (defun jmi/article-real-group (article)
     "Return the underlying group for ARTICLE in the current summary buffer.
 For nnselect groups, looks up the real source group; otherwise returns

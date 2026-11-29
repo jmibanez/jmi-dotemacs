@@ -201,6 +201,13 @@
         "november"
         "december"))
 
+(setq gnus-ignored-from-addresses
+      (jmi/gnus-email-list-to-regex '("jmibanez@gmail.com"
+                                      ".*@jmibanez.com")))
+
+
+;; Copy sent mail to archive.sent so I have a copy
+(setq gnus-outgoing-message-group "nnml:archive.sent")
 
 ;; Threads and thread handling
 ;; Thread display chars

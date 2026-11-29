@@ -1,4 +1,4 @@
-;; .gnus.el -- Gnus startup
+;; .gnus.el -- Gnus startup   -*- lexical-binding: t; -*-
 ;;
 
 ;; Some per-group overrides. We set a large nov-cache-size to speed

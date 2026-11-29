@@ -1,4 +1,4 @@
-;;; 000.init.el -- Linux-specific config
+;;; 000.init.el -- Linux-specific config  -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 ;;; This contains early configuration specific to my Emacs environment

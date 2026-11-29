@@ -67,7 +67,7 @@ A personal Emacs configuration written in Emacs Lisp. There is no build system, 
 ## Key conventions
 
 - All packages are managed with `use-package`. Add new packages using that macro.
-- Always use `use-package` patterns (`:hook`, `:config`, `:custom`, `:bind`) instead of raw `add-hook`, `setq`, or `global-set-key` calls.
+- Set options with `setopt` inside `:config`; use `:hook` and `:bind` instead of raw `add-hook` / `global-set-key`.
 - `darwin/paths.init.el` sets JVM homes, homebrew paths, Eclipse dir, and Lombok jar — update there for Java toolchain changes.
 - Java formatting uses `conf/intellijCompatFormatter.xml` via `google-java-format` configured in `development.init.el`.
 - Org task states: `TODO` → `INPROGRESS` → `BLOCKED` → `DONE`/`CANCELLED` (defined in `org.init.el`).

@@ -86,6 +86,9 @@
 
 (use-package bbdb
   :ensure t
+  :config
+  (bbdb-initialize 'gnus 'message)
+
   :defer t)
 
 (use-package xwwp

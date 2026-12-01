@@ -166,7 +166,7 @@
                                           (command (styles +orderless-with-initialism))
                                           (variable (styles +orderless-with-initialism))
                                           (symbol (styles +orderless-with-initialism)))
-          orderless-component-separator #'orderless-escapable-split-on-space))
+          orderless-component-separator #'orderless-escapable-split))
 
 (use-package popup
   :config

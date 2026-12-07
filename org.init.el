@@ -393,12 +393,59 @@ nil if the current buffer contains only completed tasks."
 
   (setq org-agenda-files (jmi/org-project-files))
 
+  ;; Archiving: in org-roam buffers, archive the whole node by tagging
+  ;; it with `org-archive-tag' instead of moving the subtree to
+  ;; `org-archive-location'. Archived nodes are hidden from the node
+  ;; pickers below unless explicitly asked for.
+  (defun jmi/org-roam-node-archived-p (node)
+    "Return non-nil if NODE is tagged with `org-archive-tag'."
+    (member org-archive-tag (org-roam-node-tags node)))
+
+  (defun jmi/org-roam-node-unarchived-p (node)
+    "Return non-nil if NODE is not tagged with `org-archive-tag'."
+    (not (jmi/org-roam-node-archived-p node)))
+
+  (defun jmi/org-roam-node-toggle-archive ()
+    "Toggle `org-archive-tag' on the file-level org-roam node of this buffer."
+    (interactive)
+    (save-excursion
+      (goto-char (point-min))
+      (org-roam-node-at-point 'assert)
+      (if (member org-archive-tag (vulpea-buffer-tags-get))
+          (vulpea-buffer-tags-remove org-archive-tag)
+        (vulpea-buffer-tags-add org-archive-tag))))
+
+  (defun jmi/org-roam-archive-setup ()
+    "Make `org-archive-subtree-default' archive this buffer's org-roam node."
+    (setq-local org-archive-default-command #'jmi/org-roam-node-toggle-archive))
+
+  (defun jmi/org-roam-node-find (&optional other-window)
+    "Like `org-roam-node-find', but exclude archived nodes."
+    (interactive current-prefix-arg)
+    (org-roam-node-find other-window nil #'jmi/org-roam-node-unarchived-p))
+
+  (defun jmi/org-roam-node-find-archived (&optional other-window)
+    "Like `org-roam-node-find', but only offer archived nodes."
+    (interactive current-prefix-arg)
+    (org-roam-node-find other-window nil #'jmi/org-roam-node-archived-p))
+
+  (defun jmi/org-roam-node-insert ()
+    "Like `org-roam-node-insert', but exclude archived nodes."
+    (interactive)
+    (org-roam-node-insert #'jmi/org-roam-node-unarchived-p))
+
+  (defun jmi/org-roam-capture (&optional goto)
+    "Like `org-roam-capture', but exclude archived nodes."
+    (interactive "P")
+    (org-roam-capture goto nil :filter-fn #'jmi/org-roam-node-unarchived-p))
+
   :bind ((:map jmi/my-jump-keys-map
                ("r r"   . org-roam-buffer-toggle)
-               ("C-*"   . org-roam-capture)
-               ("<f8>"  . org-roam-capture)
-               ("r f"   . org-roam-node-find)
-               ("r i"   . org-roam-node-insert)
+               ("C-*"   . jmi/org-roam-capture)
+               ("<f8>"  . jmi/org-roam-capture)
+               ("r f"   . jmi/org-roam-node-find)
+               ("r F"   . jmi/org-roam-node-find-archived)
+               ("r i"   . jmi/org-roam-node-insert)
                ("r d"   . org-roam-dailies-map)
                ("d"     . org-roam-dailies-capture-today))
          (:map org-roam-dailies-map
@@ -409,7 +456,8 @@ nil if the current buffer contains only completed tasks."
   :hook
   ((find-file     . jmi/org-project-update-tag)
    (before-save   . jmi/org-project-update-tag)
-   (org-roam-mode . auto-revert-mode))
+   (org-roam-mode . auto-revert-mode)
+   (org-roam-find-file . jmi/org-roam-archive-setup))
 
   :after (org))
 

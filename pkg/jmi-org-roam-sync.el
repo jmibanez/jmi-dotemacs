@@ -19,28 +19,39 @@
 ;;; mirror and is left alone, since a second git writer on
 ;;; iCloud-synced files would fight the first.
 ;;;
-;;; Nothing runs on a timer.  Hook up:
+;;; Hook up:
 ;;; - `jmi/org-roam-sync-after-save' to `after-save-hook': saving a
-;;;   note schedules a debounced sync, and arms a commit-and-push on
-;;;   exit;
+;;;   note commits it right away, arms a sync for when Emacs has been
+;;;   idle for `jmi/org-roam-sync-push-idle-delay', and arms a
+;;;   commit-and-push on exit;
 ;;; - `jmi/org-roam-sync-maybe-pull' to `org-roam-find-file-hook' and
 ;;;   as `:before' advice on `org-roam-node-find': syncs if the last
 ;;;   fetch is older than `jmi/org-roam-sync-pull-interval'.
 ;;; `jmi/org-roam-sync-now' syncs on demand.
 ;;;
-;;; A sync is: git add -A; commit if anything is staged; git fetch;
-;;; git rebase @{u}; git push if ahead.  After remote changes land,
-;;; Magit refreshes (which auto-reverts note buffers under
-;;; `magit-auto-revert-mode') and the org-roam DB is re-synced.  A
-;;; failed fetch (offline) ends the sync; a failed rebase is aborted,
-;;; automatic syncing pauses, and a warning is shown.  Run
+;;; A commit is: git add -A; git commit --no-verify if anything is
+;;; staged.  A sync is: a commit; git pull --rebase --autostash; git
+;;; push if ahead.  After remote changes land, Magit refreshes (which
+;;; auto-reverts note buffers under `magit-auto-revert-mode') and the
+;;; org-roam DB is re-synced from a timer, outside the git chain.  A
+;;; failed pull that leaves no rebase behind (offline) ends the sync,
+;;; noting it in *Messages*; a conflicting rebase is aborted, automatic
+;;; syncing pauses, and a warning is shown.  Run
 ;;; `jmi/org-roam-sync-now' after resolving to resume.
 ;;;
-;;; Automatic syncs run quietly: Magit's echo-area and mode-line error
-;;; reporting is suppressed and ssh runs in BatchMode, so nothing
-;;; prompts mid-typing.  `jmi/org-roam-sync-now' reports normally and
-;;; lets Magit handle passphrase prompts.  The hooks load this package
-;;; on any save, so Magit is only loaded once git actually runs.
+;;; Each step is one Magit git process, and the next step starts from
+;;; its sentinel.  Whether a commit or sync is in progress is read off
+;;; the current process (`jmi/org-roam-sync--process') rather than
+;;; kept in a flag, so nothing can be left "running": if a chain dies
+;;; without finishing (e.g. `C-g' at a prompt), the next request says
+;;; so in *Messages* and starts afresh.
+;;;
+;;; Automatic commits and syncs run quietly: Magit's echo-area and
+;;; mode-line error reporting and its saving of modified note buffers
+;;; are suppressed, and ssh runs in BatchMode, so nothing prompts
+;;; mid-typing.  `jmi/org-roam-sync-now' reports normally and lets
+;;; Magit handle passphrase prompts.  The hooks load this package on
+;;; any save; Magit is loaded on the first save of a note.
 
 ;;; Code:
 
@@ -48,6 +59,7 @@
 
 (defvar magit-inhibit-refresh)
 (defvar magit-process-display-mode-line-error)
+(defvar magit-save-repository-buffers)
 (defvar magit-auto-revert-mode)
 
 (declare-function magit-run-git-async "magit-process")
@@ -55,11 +67,8 @@
 (declare-function magit-call-git "magit-process")
 (declare-function magit-process-buffer "magit-process")
 (declare-function magit-git-string "magit-git")
-(declare-function magit-git-lines "magit-git")
-(declare-function magit-git-items "magit-git")
 (declare-function magit-get "magit-git")
 (declare-function magit-rev-parse "magit-git")
-(declare-function magit-rev-verify "magit-git")
 (declare-function magit-get-upstream-branch "magit-git")
 (declare-function magit-anything-staged-p "magit-git")
 (declare-function magit-rebase-in-progress-p "magit-sequence")
@@ -97,8 +106,9 @@ When nil, use `org-roam-directory'."
 iCloud doesn't sync items ending in `.nosync'; `.git' is a pointer
 file to this directory.")
 
-(defcustom jmi/org-roam-sync-save-delay 60
-  "Seconds after the last save of a note before syncing."
+(defcustom jmi/org-roam-sync-push-idle-delay 300
+  "Seconds Emacs must be idle before syncing committed notes.
+Saving a note arms this; see `run-with-idle-timer'."
   :type 'number
   :group 'jmi-org-roam-sync)
 
@@ -124,20 +134,34 @@ file to this directory.")
   :type 'hook
   :group 'jmi-org-roam-sync)
 
-(defvar jmi/org-roam-sync--running nil
-  "Non-nil while a sync is in progress.")
+(defvar jmi/org-roam-sync--process nil
+  "The git process of the current or most recent commit or sync.
+Its properties record the chain's progress: `jmi-op' (`commit' or
+`sync'), `jmi-step' (git subcommand), `jmi-sentinel-ran' once its
+sentinel has started, and `jmi-done' once the chain has finished.")
+
+(defvar jmi/org-roam-sync--in-step nil
+  "Non-nil while starting a chain or running a step's sentinel.
+Covers prompts (e.g. Magit offering to save buffers) where no live
+process exists yet or any more.  Only ever let-bound, so it can't
+outlive the code it covers.")
 
 (defvar jmi/org-roam-sync--quiet t
-  "Non-nil if the current sync was not started interactively.")
+  "Non-nil if the current operation was not started interactively.
+Only ever let-bound; each git process carries the value it was
+started with into its sentinel.")
 
 (defvar jmi/org-roam-sync--pending nil
-  "Non-nil if another sync was requested while one was running.")
+  "Operation (`commit' or `sync') requested while one was running.")
+
+(defvar jmi/org-roam-sync--pending-interactive nil
+  "Non-nil if the pending operation was requested interactively.")
 
 (defvar jmi/org-roam-sync--blocked nil
   "Non-nil (a reason string) if syncing is paused awaiting manual fix.")
 
-(defvar jmi/org-roam-sync--save-timer nil
-  "Debounce timer started by saving a note.")
+(defvar jmi/org-roam-sync--push-timer nil
+  "Idle timer armed by saving a note, or nil.")
 
 (defvar jmi/org-roam-sync--last-pull-attempt nil
   "Time of the last pull started by `jmi/org-roam-sync-maybe-pull'.
@@ -204,7 +228,8 @@ stalled push can hold up `kill-emacs'."
 
 (defmacro jmi/org-roam-sync--with-repo (&rest body)
   "Run BODY in the notes directory with Magit loaded and set up for syncing.
-For quiet syncs, suppress Magit's echo-area and mode-line reporting."
+For quiet syncs, suppress Magit's echo-area and mode-line reporting,
+and its offer to save modified note buffers before running git."
   (declare (indent 0) (debug t))
   `(progn
      (require 'magit)
@@ -213,44 +238,92 @@ For quiet syncs, suppress Magit's echo-area and mode-line reporting."
             (inhibit-message (or inhibit-message jmi/org-roam-sync--quiet))
             (magit-process-display-mode-line-error
              (and (not jmi/org-roam-sync--quiet)
-                  magit-process-display-mode-line-error)))
+                  magit-process-display-mode-line-error))
+            (magit-save-repository-buffers
+             (and (not jmi/org-roam-sync--quiet)
+                  magit-save-repository-buffers)))
        ,@body)))
+
+(defun jmi/org-roam-sync--busy-p ()
+  "Return non-nil if a commit or sync is in progress.
+Read off `jmi/org-roam-sync--process', so it can't get stuck.  A
+chain whose process has exited and whose sentinel ran without
+finishing the chain (e.g. `C-g' at a prompt) is reported and treated
+as idle."
+  (let ((proc jmi/org-roam-sync--process))
+    (cond
+     (jmi/org-roam-sync--in-step t)
+     ((not (processp proc)) nil)
+     ((process-live-p proc) t)
+     ;; Exited, but Emacs hasn't run its sentinel yet.
+     ((not (process-get proc 'jmi-sentinel-ran)) t)
+     ((process-get proc 'jmi-done) nil)
+     (t
+      (process-put proc 'jmi-done t)
+      (message "jmi-org-roam-sync: %s died after git %s (exit %s); \
+starting afresh"
+               (process-get proc 'jmi-op) (process-get proc 'jmi-step)
+               (process-exit-status proc))
+      nil))))
 
 (defun jmi/org-roam-sync--git (args callback &optional refresh directory)
   "Run git with ARGS asynchronously via Magit in the notes directory.
-Call CALLBACK with the exit status.  Magit refreshes its buffers
-afterwards, auto-reverting note buffers, only if REFRESH is non-nil.
-If DIRECTORY is non-nil, run there instead."
-  (let ((quiet jmi/org-roam-sync--quiet))
+The process becomes `jmi/org-roam-sync--process', carrying the
+previous step's `jmi-op' when called from a step.  When it exits, call
+CALLBACK with the exit status, with `jmi/org-roam-sync--quiet' as it
+is now.  Magit refreshes its
+buffers afterwards, auto-reverting note buffers, only if REFRESH is
+non-nil.  If DIRECTORY is non-nil, run there instead."
+  (let ((quiet jmi/org-roam-sync--quiet)
+        (op (and (processp jmi/org-roam-sync--process)
+                 jmi/org-roam-sync--in-step
+                 (process-get jmi/org-roam-sync--process 'jmi-op))))
     (jmi/org-roam-sync--with-repo
       ;; Start from a temp buffer so Magit's post-process refresh
       ;; targets the notes repo rather than whatever buffer is current.
       (let ((default-directory (or directory default-directory)))
-       (with-temp-buffer
-        (let* ((magit-inhibit-refresh (not refresh))
-               (process (magit-run-git-async args)))
-          (set-process-sentinel
-           process
-           (lambda (proc event)
-             (when (memq (process-status proc) '(exit signal))
-               ;; Errors in a sentinel are swallowed; make sure one
-               ;; can't leave `jmi/org-roam-sync--running' stuck.
-               (condition-case err
-                   (progn
-                     (let ((inhibit-message (or inhibit-message quiet))
-                           (magit-process-display-mode-line-error
-                            (and (not quiet)
-                                 magit-process-display-mode-line-error)))
-                       (magit-process-sentinel proc event))
-                     (funcall callback (process-exit-status proc)))
-                 (error
-                  (jmi/org-roam-sync--finish
-                   (format "Sync error: %s"
-                           (error-message-string err))))))))))))))
+        (with-temp-buffer
+          (let* ((magit-inhibit-refresh (not refresh))
+                 (process (magit-run-git-async args)))
+            (process-put process 'jmi-op op)
+            (process-put process 'jmi-step (car args))
+            (setq jmi/org-roam-sync--process process)
+            (set-process-sentinel
+             process
+             (lambda (proc event)
+               (when (memq (process-status proc) '(exit signal))
+                 (process-put proc 'jmi-sentinel-ran t)
+                 (let ((jmi/org-roam-sync--in-step t)
+                       (jmi/org-roam-sync--quiet quiet))
+                   ;; Errors in a sentinel are swallowed; end the
+                   ;; chain properly instead.  `quit' is only
+                   ;; possible at a prompt, sentinels inhibit it
+                   ;; otherwise.
+                   (condition-case err
+                       (progn
+                         (let ((inhibit-message (or inhibit-message quiet))
+                               (magit-process-display-mode-line-error
+                                (and (not quiet)
+                                     magit-process-display-mode-line-error))
+                               (magit-save-repository-buffers
+                                (and (not quiet)
+                                     magit-save-repository-buffers)))
+                           (magit-process-sentinel proc event))
+                         (funcall callback (process-exit-status proc)))
+                     (error
+                      (jmi/org-roam-sync--finish
+                       (format "Sync error: %s"
+                               (error-message-string err))))
+                     (quit
+                      (message "jmi-org-roam-sync: interrupted")
+                      (jmi/org-roam-sync--finish)))))))
+            process))))))
 
 (defun jmi/org-roam-sync--finish (&optional blocked-reason)
-  "End the current sync, pausing with BLOCKED-REASON if non-nil."
-  (setq jmi/org-roam-sync--running nil)
+  "End the current operation, pausing with BLOCKED-REASON if non-nil.
+Then start any pending operation."
+  (when (processp jmi/org-roam-sync--process)
+    (process-put jmi/org-roam-sync--process 'jmi-done t))
   (when blocked-reason
     (setq jmi/org-roam-sync--blocked blocked-reason)
     (display-warning 'jmi-org-roam-sync
@@ -258,93 +331,109 @@ If DIRECTORY is non-nil, run there instead."
 `jmi/org-roam-sync-status', then run `jmi/org-roam-sync-now'."
                              blocked-reason)))
   (when (and jmi/org-roam-sync--pending (not jmi/org-roam-sync--blocked))
-    (setq jmi/org-roam-sync--pending nil
-          jmi/org-roam-sync--quiet t)
-    (jmi/org-roam-sync--start)))
+    (let ((op jmi/org-roam-sync--pending)
+          (jmi/org-roam-sync--quiet
+           (not jmi/org-roam-sync--pending-interactive)))
+      (setq jmi/org-roam-sync--pending nil
+            jmi/org-roam-sync--pending-interactive nil)
+      (jmi/org-roam-sync--start op))))
 
 (defun jmi/org-roam-sync--refresh-after-pull ()
   "Re-sync the org-roam DB and run `jmi/org-roam-sync-after-pull-hook'.
-Note buffers are reverted by Magit's refresh, not here."
+Note buffers are reverted by Magit's refresh, not here.  Run from a
+timer after the pull step, outside its sentinel, so it doesn't hold up
+the chain."
   (when (featurep 'org-roam)
     (org-roam-db-sync))
   (run-hooks 'jmi/org-roam-sync-after-pull-hook))
 
-(defun jmi/org-roam-sync--start ()
-  "Start a sync: commit, fetch, rebase, push."
-  (setq jmi/org-roam-sync--running t)
-  (condition-case err
-      (if (jmi/org-roam-sync--with-repo (magit-rebase-in-progress-p))
-          (jmi/org-roam-sync--finish "A rebase is in progress")
-        (jmi/org-roam-sync--commit))
-    (error
-     (jmi/org-roam-sync--finish
-      (format "Sync error: %s" (error-message-string err))))))
+(defun jmi/org-roam-sync--start (op)
+  "Start OP: `commit' commits; `sync' also pulls and pushes.
+Uses the current `jmi/org-roam-sync--quiet'."
+  ;; Busy until the first process exists, e.g. while Magit asks to
+  ;; save buffers before starting it.
+  (let ((jmi/org-roam-sync--in-step t))
+    (condition-case err
+        (if (jmi/org-roam-sync--with-repo (magit-rebase-in-progress-p))
+            (jmi/org-roam-sync--finish "A rebase is in progress")
+          (jmi/org-roam-sync--commit op))
+      (error
+       (jmi/org-roam-sync--finish
+        (format "Sync error: %s" (error-message-string err)))))))
 
-(defun jmi/org-roam-sync--commit ()
-  "Commit all changes, then fetch."
-  (jmi/org-roam-sync--git
-   '("add" "-A")
-   (lambda (status)
-     (cond
-      ((not (eq 0 status))
-       (jmi/org-roam-sync--finish "git add failed"))
-      ((jmi/org-roam-sync--with-repo (magit-anything-staged-p))
-       (jmi/org-roam-sync--git
-        (list "commit" "-q" "-m"
-              (funcall jmi/org-roam-sync-commit-message-function))
-        (lambda (status)
-          (if (eq 0 status)
-              (jmi/org-roam-sync--fetch)
-            (jmi/org-roam-sync--finish "git commit failed")))))
-      (t
-       (jmi/org-roam-sync--fetch))))))
+(defun jmi/org-roam-sync--commit (op)
+  "Commit all changes as the first step of OP.
+For a `sync', pull afterwards."
+  (let ((then (if (eq op 'sync)
+                  #'jmi/org-roam-sync--pull
+                #'jmi/org-roam-sync--finish)))
+    (process-put
+     (jmi/org-roam-sync--git
+      '("add" "-A")
+      (lambda (status)
+        (cond
+         ((not (eq 0 status))
+          (jmi/org-roam-sync--finish "git add failed"))
+         ((jmi/org-roam-sync--with-repo (magit-anything-staged-p))
+          (jmi/org-roam-sync--git
+           (list "commit" "-q" "--no-verify" "-m"
+                 (funcall jmi/org-roam-sync-commit-message-function))
+           (lambda (status)
+             (if (eq 0 status)
+                 (funcall then)
+               (jmi/org-roam-sync--finish "git commit failed")))))
+         (t
+          (funcall then)))))
+     'jmi-op op)))
 
-(defun jmi/org-roam-sync--fetch ()
-  "Fetch from the remote, then rebase onto it."
-  (jmi/org-roam-sync--git
-   (list "fetch" "-q" jmi/org-roam-sync-remote-name)
-   (lambda (status)
-     (if (eq 0 status)
-         (jmi/org-roam-sync--rebase)
-       ;; Most likely offline; local commits are safe, try again later.
-       (unless jmi/org-roam-sync--quiet
-         (message "jmi-org-roam-sync: fetch failed (offline?)"))
-       (jmi/org-roam-sync--finish)))))
-
-(defun jmi/org-roam-sync--rebase ()
-  "Rebase local commits onto the upstream, then push."
+(defun jmi/org-roam-sync--pull ()
+  "Pull with rebase from the remote, then push."
   (let ((before (jmi/org-roam-sync--with-repo (magit-rev-parse "HEAD"))))
     (jmi/org-roam-sync--git
      ;; --autostash covers a note saved after our commit step.
-     (list "rebase" "-q" "--autostash" (jmi/org-roam-sync--upstream))
+     (list "pull" "-q" "--rebase" "--autostash"
+           jmi/org-roam-sync-remote-name jmi/org-roam-sync-branch)
      (lambda (status)
-       (if (not (eq 0 status))
-           (jmi/org-roam-sync--git
-            '("rebase" "--abort")
-            (lambda (_status)
-              (jmi/org-roam-sync--finish
-               "Notes conflict with the remote (rebase aborted)"))
-            t)
+       (cond
+        ((and (not (eq 0 status))
+              (jmi/org-roam-sync--with-repo (magit-rebase-in-progress-p)))
+         (jmi/org-roam-sync--git
+          '("rebase" "--abort")
+          (lambda (_status)
+            (jmi/org-roam-sync--finish
+             "Notes conflict with the remote (rebase aborted)"))
+          t))
+        ((not (eq 0 status))
+         ;; No rebase left behind, so the fetch failed: most likely
+         ;; offline.  Local commits are safe; try again later.
+         (let ((inhibit-message jmi/org-roam-sync--quiet))
+           (message "jmi-org-roam-sync: pull failed (offline?); see %s"
+                    (buffer-name (magit-process-buffer t))))
+         (jmi/org-roam-sync--finish))
+        (t
          (unless (equal before
                         (jmi/org-roam-sync--with-repo (magit-rev-parse "HEAD")))
-           (jmi/org-roam-sync--refresh-after-pull))
-         (jmi/org-roam-sync--push)))
+           (run-at-time 0 nil #'jmi/org-roam-sync--refresh-after-pull))
+         (jmi/org-roam-sync--push))))
      t)))
 
 (defun jmi/org-roam-sync--push ()
   "Push to the remote if there are local commits."
   (let ((ahead (jmi/org-roam-sync--with-repo
-                 (magit-git-string "rev-list" "--count" "@{u}..HEAD"))))
+                 (magit-git-string "rev-list" "--count"
+                                   (concat (jmi/org-roam-sync--upstream)
+                                           "..HEAD")))))
     (if (or (null ahead) (zerop (string-to-number ahead)))
         (jmi/org-roam-sync--finish)
       (jmi/org-roam-sync--git
        (list "push" "-q" jmi/org-roam-sync-remote-name
              (concat "HEAD:" jmi/org-roam-sync-branch))
        (lambda (status)
-         ;; A rejected push means the remote moved since our fetch;
+         ;; A rejected push means the remote moved since our pull;
          ;; the next sync rebases and retries.
-         (unless (or (eq 0 status) jmi/org-roam-sync--quiet)
-           (message "jmi-org-roam-sync: push failed, will retry"))
+         (unless (eq 0 status)
+           (let ((inhibit-message jmi/org-roam-sync--quiet))
+             (message "jmi-org-roam-sync: push failed, will retry")))
          (jmi/org-roam-sync--finish))))))
 
 ;;;###autoload
@@ -372,25 +461,35 @@ earlier conflict."
       (user-error "%s isn't a git repo yet; run `jmi/org-roam-sync-init' \
 to seed the remote from it" dir)))))
 
-(defun jmi/org-roam-sync--run (interactive)
-  "Start a sync of the notes repo, unless paused or already running.
+(defun jmi/org-roam-sync--run (interactive &optional op)
+  "Start OP (default `sync') on the notes repo.
+Queue it if an operation is already running; do nothing if paused.
 INTERACTIVE is as for `jmi/org-roam-sync-now'."
-  (cond
-   (jmi/org-roam-sync--blocked
-    nil)
-   (jmi/org-roam-sync--running
-    (setq jmi/org-roam-sync--pending t))
-   (t
-    (setq jmi/org-roam-sync--quiet (not interactive))
-    (jmi/org-roam-sync--start))))
+  (let ((op (or op 'sync)))
+    (cond
+     (jmi/org-roam-sync--blocked
+      nil)
+     ((jmi/org-roam-sync--busy-p)
+      ;; A queued sync also commits, so it covers a queued commit.
+      (unless (eq jmi/org-roam-sync--pending 'sync)
+        (setq jmi/org-roam-sync--pending op))
+      (when interactive
+        (setq jmi/org-roam-sync--pending-interactive t)
+        (message "jmi-org-roam-sync: queued behind the current %s"
+                 (if (processp jmi/org-roam-sync--process)
+                     (process-get jmi/org-roam-sync--process 'jmi-op)
+                   "operation"))))
+     (t
+      (let ((jmi/org-roam-sync--quiet (not interactive)))
+        (jmi/org-roam-sync--start op))))))
 
 ;;;###autoload
 (defun jmi/org-roam-sync-maybe-pull (&rest _)
   "Sync if the last fetch is older than `jmi/org-roam-sync-pull-interval'.
 For `org-roam-find-file-hook' and as `:before' advice on
 `org-roam-node-find'; ignores any arguments."
-  (when (and (not jmi/org-roam-sync--running)
-             (jmi/org-roam-sync--repo-p))
+  (when (and (jmi/org-roam-sync--repo-p)
+             (not (jmi/org-roam-sync--busy-p)))
     (let* ((fetch-head (expand-file-name "FETCH_HEAD" (jmi/org-roam-sync--git-dir)))
            (last (max (if (file-exists-p fetch-head)
                           (float-time (file-attribute-modification-time
@@ -474,52 +573,64 @@ if an earlier attempt failed partway through."
 
 (defun jmi/org-roam-sync--clone ()
   "Clone the remote into the missing or empty notes directory."
+  (when (jmi/org-roam-sync--busy-p)
+    (user-error "jmi-org-roam-sync: a clone is already running"))
   (let* ((dir (directory-file-name (jmi/org-roam-sync--dir)))
          (parent (file-name-directory dir))
-         (jmi/org-roam-sync--quiet nil))
+         (jmi/org-roam-sync--quiet nil)
+         (jmi/org-roam-sync--in-step t))
     (make-directory parent t)
     (message "jmi-org-roam-sync: cloning %s into %s..."
              jmi/org-roam-sync-remote-url dir)
-    (jmi/org-roam-sync--git
-     (list "clone" "-q" "-b" jmi/org-roam-sync-branch
-           (jmi/org-roam-sync--git-dir-arg)
-           jmi/org-roam-sync-remote-url dir)
-     (lambda (status)
-       (if (not (eq 0 status))
-           (message "jmi-org-roam-sync: clone failed; see %s"
-                    (buffer-name (magit-process-buffer t)))
-         (jmi/org-roam-sync--refresh-after-pull)
-         (message "jmi-org-roam-sync: cloned notes into %s" dir)))
-     nil parent)))
+    (process-put
+     (jmi/org-roam-sync--git
+      (list "clone" "-q" "-b" jmi/org-roam-sync-branch
+            (jmi/org-roam-sync--git-dir-arg)
+            jmi/org-roam-sync-remote-url dir)
+      (lambda (status)
+        (jmi/org-roam-sync--finish)
+        (if (not (eq 0 status))
+            (message "jmi-org-roam-sync: clone failed; see %s"
+                     (buffer-name (magit-process-buffer t)))
+          (run-at-time 0 nil #'jmi/org-roam-sync--refresh-after-pull)
+          (message "jmi-org-roam-sync: cloned notes into %s" dir)))
+      nil parent)
+     'jmi-op 'clone)))
 
 ;;;###autoload
 (defun jmi/org-roam-sync-after-save ()
-  "Schedule a sync if the saved buffer is a note; for `after-save-hook'.
-Also arms a commit-and-push on exit."
+  "Commit if the saved buffer is a note; for `after-save-hook'.
+Also arms a sync for when Emacs is next idle for
+`jmi/org-roam-sync-push-idle-delay', and a commit-and-push on exit."
   (when (and buffer-file-name
              (string-prefix-p (jmi/org-roam-sync--dir)
                               (expand-file-name buffer-file-name))
              (jmi/org-roam-sync--repo-p))
     (add-hook 'kill-emacs-hook #'jmi/org-roam-sync--on-exit)
-    (when (timerp jmi/org-roam-sync--save-timer)
-      (cancel-timer jmi/org-roam-sync--save-timer))
-    (setq jmi/org-roam-sync--save-timer
-          (run-with-timer jmi/org-roam-sync-save-delay nil
-                          #'jmi/org-roam-sync-now))))
+    (jmi/org-roam-sync--run nil 'commit)
+    (unless (timerp jmi/org-roam-sync--push-timer)
+      (setq jmi/org-roam-sync--push-timer
+            (run-with-idle-timer jmi/org-roam-sync-push-idle-delay nil
+                                 #'jmi/org-roam-sync--idle-sync)))))
+
+(defun jmi/org-roam-sync--idle-sync ()
+  "Sync once Emacs has been idle; run by `jmi/org-roam-sync--push-timer'."
+  (setq jmi/org-roam-sync--push-timer nil)
+  (jmi/org-roam-sync-now))
 
 (defun jmi/org-roam-sync--on-exit ()
   "Commit and push outstanding changes synchronously before exiting."
   (when (and (jmi/org-roam-sync--repo-p)
              (not jmi/org-roam-sync--blocked))
     (with-timeout (10 nil)
-      (while jmi/org-roam-sync--running
+      (while (jmi/org-roam-sync--busy-p)
         (accept-process-output nil 0.2)))
-    (unless jmi/org-roam-sync--running
+    (unless (jmi/org-roam-sync--busy-p)
       (let ((jmi/org-roam-sync--quiet t))
         (jmi/org-roam-sync--with-repo
           (magit-call-git "add" "-A")
           (when (magit-anything-staged-p)
-            (magit-call-git "commit" "-q" "-m"
+            (magit-call-git "commit" "-q" "--no-verify" "-m"
                             (funcall jmi/org-roam-sync-commit-message-function)))
           ;; Don't pull here: a conflict can't be handled while exiting.
           ;; If the remote is ahead the push is rejected and the next

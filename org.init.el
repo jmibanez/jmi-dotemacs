@@ -229,10 +229,17 @@ there, rewrite the link to point to archive.jmibanez instead."
 (use-package org-roam
   :commands (org-roam-dailies-capture-yesterday org-roam-dailies-capture-tomorrow)
 
+  :init
+  (setopt org-roam-directory "~/Documents/org-roam")
+
+  (defun jmi/org-roam-buffer-p ()
+    "Return non-nil if the current buffer is in the org-roam directory."
+    (and (not (file-remote-p default-directory))
+         (file-in-directory-p default-directory org-roam-directory)))
+
   :config
   (require 'org-roam-dailies)
-  (setopt org-roam-directory                  "~/Documents/org-roam"
-          org-roam-dailies-directory          "journal/"
+  (setopt org-roam-dailies-directory          "journal/"
 
           org-roam-dailies-capture-templates
           '(("d" "default" entry
@@ -343,18 +350,11 @@ nil if the current buffer contains only completed tasks."
             'todo))
       nil 'first-match))
 
-  (defun jmi/org-roam-buffer-p ()
-    "Return non-nil if the currently visited buffer is an org-roam note."
-    (and buffer-file-name
-         (string-prefix-p
-          (expand-file-name (file-name-as-directory org-roam-directory))
-          (file-name-directory buffer-file-name))))
-
   (defun jmi/org-project-update-tag ()
     "Update PROJECT tag in the current buffer, if it is an org-roam buffer."
 
     (when (and (not (active-minibuffer-window))
-               (jmi/org-roam-buffer-p))
+               (org-roam-file-p))
       (save-excursion
         (goto-char (point-min))
         (let* ((tags (vulpea-buffer-tags-get))
@@ -475,7 +475,9 @@ nil if the current buffer contains only completed tasks."
 
   :bind ((:map jmi/my-jump-keys-map
                ("r s"   . jmi/org-roam-sync-now)
-               ("r S"   . jmi/org-roam-sync-status))))
+               ("r S"   . jmi/org-roam-sync-status)))
+
+  :fetch-dwim ((jmi/in-org-roam-related-buffer-p "Sync notes" jmi/org-roam-sync-now)))
 
 (use-package ob-eshell
   :defer t

@@ -453,6 +453,9 @@ https://instagram.com/jmibanez
 
 (use-package mbsync
   :defer t
+  :init
+  (setopt jmi/fetch-dwim-default #'jmi/do-mail-sync)
+
   :config
   (defun jmi/do-mail-sync ()
     (interactive)
@@ -476,10 +479,7 @@ https://instagram.com/jmibanez
 
   :hook ((mbsync-exit       .  jmi/update-notmuch)
          (gnus-startup      .  gnus-demon-init))
-  :after (gnus)
-
-  :bind ((:map jmi/my-jump-keys-map
-               ("f f"      . jmi/do-mail-sync))))
+  :after (gnus))
 
 (use-package alert
   :defer t

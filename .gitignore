@@ -1,4 +1,5 @@
 001-custom.init.el
+010-custom.init.el
 *~
 *.elc
 .claude/settings.local.json

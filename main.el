@@ -18,7 +18,12 @@
 ;; Add pkg for init-only defined packages that we can leverage use-package on
 (add-to-list 'load-path (expand-file-name "pkg" jmi/my-emacs-init-path))
 
-(setq custom-file (expand-file-name "001-custom.init.el" jmi/my-emacs-init-path))
+(setq custom-file (expand-file-name "010-custom.init.el" jmi/my-emacs-init-path))
+
+(let ((old-custom-file (expand-file-name "001-custom.init.el" jmi/my-emacs-init-path)))
+  (when (and (file-exists-p old-custom-file)
+             (not (file-exists-p custom-file)))
+    (rename-file old-custom-file custom-file)))
 
 ;; Ensure that 000.init.el is copied to early-init.el; eval if it's
 ;; newer or non-existent
@@ -125,14 +130,6 @@ Otherwise install via VC as the :vc keyword would."
 (use-package benchmark-init
   :config
   (add-hook 'after-init-hook 'benchmark-init/deactivate))
-
-(require 'bind-key)
-
-;; Bind both F8 and C-* to my jump keys; bind C-* first so that F8 is
-;; what shows up in help text
-(bind-keys :prefix-map jmi/my-jump-keys-map
-           :prefix "C-*")
-(bind-key "<f8>" 'jmi/my-jump-keys-map nil nil)
 
 ;; If we aren't running on at least this version of Emacs, error
 (if (< emacs-major-version 30)

@@ -102,7 +102,9 @@
   (projectile-mode)
 
   :bind
-  (("s-T"    . projectile-toggle-between-implementation-and-test))
+  (("s-T"    . projectile-toggle-between-implementation-and-test)
+   (:map jmi/my-jump-keys-map
+         ("c c"  . projectile-compile-project)))
 
   :after (vertico)
   :ensure-system-package (fd)

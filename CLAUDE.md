@@ -21,12 +21,12 @@ A personal Emacs configuration written in Emacs Lisp. There is no build system, 
 | File | Responsibility |
 |------|---------------|
 | `000.init.el` | Bootstrap — package setup, early UI, frame config. Doubles as `early-init.el`. |
+| `001-keymap.init.el` | Global keymap definitions and custom key prefix setup |
 | `001-theme.init.el` | Theme, modeline (mood-line), font/face config, UI toggles |
 | `.gnus.el` | Gnus runtime config — group parameters, search engines, mail sending, nov cache |
 | `communication.init.el` | elfeed, circe, w3m, Gnus |
 | `development.init.el` | Language support: TreeSitter, LSP via eglot, Java/JS/Rust/Python/Ruby/Go/Clojure, AI tools |
 | `encryption.init.el` | GPG/EPA encryption config |
-| `keybindings.init.el` | Global keymap definitions and custom key prefix setup |
 | `misc.init.el` | Catch-all for packages that don't fit the other categories |
 | `navigation.init.el` | projectile config, display-buffer rules, window/frame navigation |
 | `org.init.el` | org-mode, org-roam, task states, agenda, holidays |

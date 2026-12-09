@@ -18,6 +18,9 @@ just contains:
      that should be configured and loaded as early as possible. It's
      the first init file that `main.el` loads
 
+   - [`001-keymap.init.el`](001-keymap.init.el) sets up some global
+     keybindings
+
    - [`001-theme.init.el`](001-theme.init.el) is where I configure how
      I like Emacs to look, including setting the theme, and
      configuring the modeline
@@ -34,9 +37,6 @@ just contains:
 
    - [`encryption.init.el`](encryption.init.el) configures encryption
      via EPA/GPG
-
-   - [`keybindings.init.el`](keybindings.init.el) sets up some global
-     keybindings
 
    - [`misc.init.el`](misc.init.el) is a catch-all for all other odd
      configuration bits and bobs
